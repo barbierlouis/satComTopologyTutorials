@@ -1,0 +1,127 @@
+% Legend symbols of the Cesium pages of the tutorials (cesium_graph_visualizer.py).
+%
+% Same colors as the pages (the Cesium color names of satComTopology, as hex) and the
+% same shapes. Two themes, like the visualizer:
+%   paper  (default): ▲ ascending / ▼ descending satellites, ■ ground stations, dashed
+%                     ground links, first path outlined in black, next ones dashed.
+%   screen          : round satellites and ground stations, plain lines.
+%
+% Usage, in the preamble:
+%   \usepackage{tikz}
+%   \input{cesium_legend}
+%   \cesiumlegendpaper   % or \cesiumlegendscreen (switchable anywhere, e.g. per figure)
+%
+% Symbols, usable in text and captions: \clAscending \clDescending \clGroundStation
+%   \clOrbitalISL \clAdjacentISL \clInterShellISL \clGroundLink \clPathA \clPathB
+% A legend line: \clItem{\clAscending}{Ascending satellite} \clItem{...}{...}
+% A whole legend: \cesiumlegend (every element; copy its definition to keep only some)
+%
+% Colors of the defaults of the visualizer. If you changed a CesiumProperty or the
+% route colors in a lab, change the matching \definecolor below.
+
+\makeatletter
+
+% --- Colors -----------------------------------------------------------------
+% Paper theme: default_cesium_property("paper")
+\newcommand{\cl@paper@colors}{%
+  \definecolor{clAscending}{HTML}{000080}%     NAVY
+  \definecolor{clDescending}{HTML}{FF8C00}%    DARKORANGE
+  \definecolor{clGround}{HTML}{000000}%        BLACK
+  \definecolor{clOrbital}{HTML}{696969}%       DIMGRAY
+  \definecolor{clAdjacent}{HTML}{A9A9A9}%      DARKGRAY
+  \definecolor{clInterShell}{HTML}{8B008B}%    DARKMAGENTA
+  \definecolor{clGroundLink}{HTML}{000000}%    BLACK
+}
+% Screen theme: default_cesium_property()
+% (the latency labs override the ISLs with LIGHTSLATEGRAY 778899 / SLATEGRAY 708090)
+\newcommand{\cl@screen@colors}{%
+  \definecolor{clAscending}{HTML}{1E90FF}%     DODGERBLUE
+  \definecolor{clDescending}{HTML}{FF8C00}%    DARKORANGE
+  \definecolor{clGround}{HTML}{DA70D6}%        ORCHID
+  \definecolor{clOrbital}{HTML}{00CED1}%       DARKTURQUOISE
+  \definecolor{clAdjacent}{HTML}{6A5ACD}%      SLATEBLUE
+  \definecolor{clInterShell}{HTML}{FF1493}%    DEEPPINK
+  \definecolor{clGroundLink}{HTML}{FFD700}%    GOLD
+}
+% Highlighted paths: the ROUTES colors of the labs.
+\definecolor{clPathA}{HTML}{E87BA4}% first path  (e.g. Paris -> New York, Madrid -> Milan)
+\definecolor{clPathB}{HTML}{6250D6}% second path (e.g. Paris -> Sydney)
+
+\newif\ifcl@paper
+\newcommand{\cesiumlegendpaper}{\cl@papertrue\cl@paper@colors}
+\newcommand{\cesiumlegendscreen}{\cl@paperfalse\cl@screen@colors}
+\cesiumlegendpaper
+
+% --- Symbols ----------------------------------------------------------------
+% Every symbol is 1em wide, centered on the math axis, so it sits on the text line.
+\newcommand{\cl@symbol}[1]{%
+  \tikz[baseline=-0.6ex, line join=round, line cap=round]{%
+    \useasboundingbox (-0.5em,-0.45em) rectangle (0.5em,0.45em);#1}}
+\newcommand{\cl@line}[1]{%
+  \tikz[baseline=-0.6ex, line cap=butt]{%
+    \useasboundingbox (-0.9em,-0.35em) rectangle (0.9em,0.35em);#1}}
+
+\newcommand{\clAscending}{\cl@symbol{%
+  \ifcl@paper
+    \filldraw[fill=clAscending, draw=black, line width=0.5pt] (0,0.4em) -- (0.46em,-0.4em) -- (-0.46em,-0.4em) -- cycle;
+  \else
+    \filldraw[fill=clAscending, draw=black, line width=0.4pt] (0,0) circle (0.3em);
+  \fi}}
+\newcommand{\clDescending}{\cl@symbol{%
+  \ifcl@paper
+    \filldraw[fill=clDescending, draw=black, line width=0.5pt] (0,-0.4em) -- (0.46em,0.4em) -- (-0.46em,0.4em) -- cycle;
+  \else
+    \filldraw[fill=clDescending, draw=black, line width=0.4pt] (0,0) circle (0.3em);
+  \fi}}
+\newcommand{\clGroundStation}{\cl@symbol{%
+  \ifcl@paper
+    \filldraw[fill=clGround, draw=black, line width=0.5pt] (-0.32em,-0.32em) rectangle (0.32em,0.32em);
+  \else
+    \filldraw[fill=clGround, draw=black!35, line width=0.8pt] (0,0) circle (0.38em);
+  \fi}}
+
+\newcommand{\clOrbitalISL}{\cl@line{\draw[clOrbital, line width=0.9pt] (-0.9em,0) -- (0.9em,0);}}
+\newcommand{\clAdjacentISL}{\cl@line{\draw[clAdjacent, line width=0.9pt] (-0.9em,0) -- (0.9em,0);}}
+\newcommand{\clInterShellISL}{\cl@line{\draw[clInterShell, line width=1.6pt] (-0.9em,0) -- (0.9em,0);}}
+\newcommand{\clGroundLink}{\cl@line{%
+  \ifcl@paper
+    \draw[clGroundLink, line width=1.2pt, dash pattern=on 3pt off 2pt] (-0.9em,0) -- (0.9em,0);
+  \else
+    \draw[clGroundLink, line width=1.4pt] (-0.9em,0) -- (0.9em,0);
+  \fi}}
+
+% Highlighted paths: paper = first outlined in black, next dashed; screen = glow.
+\newcommand{\clPathA}{\cl@line{%
+  \ifcl@paper
+    \draw[black, line width=3.6pt] (-0.9em,0) -- (0.9em,0);
+    \draw[clPathA, line width=2.4pt] (-0.9em,0) -- (0.9em,0);
+  \else
+    \draw[clPathA!35, line width=4.5pt] (-0.9em,0) -- (0.9em,0);
+    \draw[clPathA, line width=2.2pt] (-0.9em,0) -- (0.9em,0);
+  \fi}}
+\newcommand{\clPathB}{\cl@line{%
+  \ifcl@paper
+    \draw[clPathB, line width=2.2pt, dash pattern=on 4.5pt off 2.5pt] (-0.9em,0) -- (0.9em,0);
+  \else
+    \draw[clPathB!35, line width=3.6pt] (-0.9em,0) -- (0.9em,0);
+    \draw[clPathB, line width=1.6pt] (-0.9em,0) -- (0.9em,0);
+  \fi}}
+
+% --- Legend -----------------------------------------------------------------
+% One entry: symbol and label kept together, a little space after.
+\newcommand{\clItem}[2]{\mbox{#1\hspace{0.35em}#2}\hspace{1.2em plus 0.5em}\ignorespaces}
+
+% Every element. Copy this definition to build the legend of one figure.
+\newcommand{\cesiumlegend}{%
+  {\small
+  \clItem{\clAscending}{Ascending satellite}
+  \clItem{\clDescending}{Descending satellite}
+  \clItem{\clGroundStation}{Ground station}
+  \clItem{\clOrbitalISL}{Orbital ISL}
+  \clItem{\clAdjacentISL}{Adjacent ISL}
+  \clItem{\clInterShellISL}{Inter-shell ISL}
+  \clItem{\clGroundLink}{Ground link}
+  \clItem{\clPathA}{Shortest path}\unskip}%
+}
+
+\makeatother

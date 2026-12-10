@@ -32,6 +32,18 @@ uv run jupyter lab
 pip install -r requirements.txt
 ```
 After a change of the dependencies, regenerate it with `uv export --no-hashes --no-dev -o requirements.txt`.
+### Never commit a token
+The Cesium labs take a [Cesium Ion token](https://ion.cesium.com/tokens) (optional: without one, the pages use a free background imagery). Keep it out of the notebooks: write it in a `.env` file at the root of the repository (ignored by git),
+```shell
+CESIUM_TOKEN=<your token>
+```
+or export `CESIUM_TOKEN` in your shell, which takes precedence. The labs read it with `CESIUM_TOKEN = cesium_token()` ([`cesium_graph_visualizer.py`](src/v5/cesium_graph_visualizer.py)). Cesium needs the token in the browser, so it is written in every page the labs generate (`src/v5/results/*.html`). Git ignores `results/` folders, but don't share a page generated with your token.
+
+The [`.githooks/pre-commit`](.githooks/pre-commit) hook refuses a commit whose staged files contain a token: a Cesium Ion token (a JSON Web Token, `eyJ...`) or a `*_TOKEN`, `*_API_KEY` or `*_SECRET` set to a real-looking string, notebook outputs included. Enable it once per clone:
+```shell
+git config core.hooksPath .githooks
+```
+If you wrote a token in a notebook, set `CESIUM_TOKEN = cesium_token()` again before committing. For a false positive: `git commit --no-verify`.
 ## Use
 All tutorials live in [`src`](src), sorted by the satComTopology features they use. Every notebook runs with satComTopology V5 (`5.0.x`); start Jupyter from `src` (`uv run jupyter lab`) to see both folders.
 
@@ -52,7 +64,10 @@ Event bus and event factories, optical terminals, dawn-dusk SSO shells and inter
 3. [`inter_shell_cesium_lab.ipynb`](src/v5/inter_shell_cesium_lab.ipynb) — inter-shell links: EO Relay, an IRIS²-like relay shell, and a 6-satellite Earth observation SSO constellation, connected with the `inter-shell-sso-priority` strategy. Two ground stations in Toulouse (CNES for the EO satellites, ISAE-SUPAERO for EO Relay), a network graph (igraph) maintained in real time from the events to measure the propagation latency to every EO satellite, an inter-shell handover counter, and an animated Cesium replay of it all.
 4. [`shortest_latency_paths_lab.ipynb`](src/v5/shortest_latency_paths_lab.ipynb) — routing: ground stations in Paris, New York and Sydney on a 12 × 22 IRIS²-like constellation, the shortest latency path from Paris to New York and to Sydney at every tick, underlined in Cesium with a latency chart.
 5. [`custom_ground_strategy_lab.ipynb`](src/v5/custom_ground_strategy_lab.ipynb) — write your own ground connection strategy: an `InefficientStrategy`, registered with `@register_ground_to_space_connectivity_strategy`, connects each ground station only to ascending or descending satellites depending on its label. On Starlink Group 2, two French Guiana stations 175 km apart end up ~29 hops and ~139 ms apart (about 41 000 km of path), shown in an animated Cesium replay with a latency chart.
+6. [`walker_star_seam_lab.ipynb`](src/v5/walker_star_seam_lab.ipynb) — the seam of a Walker Star: a OneWeb-like constellation (12 × 49, 87.9°, `FULL_MESH_WALKER_STAR`), ground stations in Madrid and Milan. The lab predicts when the seam crosses Europe, then simulates around it: the moment one station is on an ascending plane and the other on a descending one, the shortest path jumps from ~16 ms to ~61 ms and goes over the pole, in Cesium and in the latency chart.
 
-The V5 labs share two helper modules: [`cesium_graph_visualizer.py`](src/v5/cesium_graph_visualizer.py) (animated Cesium pages, styled with satComTopology's `CesiumProperty`) and [`dynamic_topology_graph.py`](src/v5/dynamic_topology_graph.py) (an igraph graph kept in sync with the simulation events).
+The V5 labs share three helper modules: [`cesium_graph_visualizer.py`](src/v5/cesium_graph_visualizer.py) (animated Cesium pages, styled with satComTopology's `CesiumProperty`, with a `screen` or a print-friendly `paper` theme and a Save PNG button; the legend, counters and latency chart sit in a compact panel floating over the globe, which folds with a click and resizes from its corner, or in the former strip under the globe with `panel="bottom"`), [`dynamic_topology_graph.py`](src/v5/dynamic_topology_graph.py) (an igraph graph kept in sync with the simulation events) and [`walker_layout.py`](src/v5/walker_layout.py) (the Walker Delta layout switch).
+
+Every Walker Delta lab (1 to 5) starts its configuration cell with `WALKER_LAYOUT = "legacy"`. Set it to `"ballard"` to build the same shell as a **Ballard Delta layout**: same planes, satellites, inclination and altitude, but the planes phased with the Walker factor F that satComTopology picks to minimise the worst-case coverage gap (needs satComTopology 5.0.5 or later). The cell prints the layout it builds, e.g. `Starlink G2: Ballard layout 720/36/19`.
 
 Open a notebook and enjoy !

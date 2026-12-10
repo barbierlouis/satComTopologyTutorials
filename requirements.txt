@@ -249,6 +249,7 @@ numpy==2.2.6 ; python_full_version < '3.11'
     #   jplephem
     #   pyerfa
     #   pyorbital
+    #   sat-com-topology
     #   scikit-learn
     #   scipy
     #   timezonefinder
@@ -258,6 +259,7 @@ numpy==2.4.6 ; python_full_version == '3.11.*'
     #   jplephem
     #   pyerfa
     #   pyorbital
+    #   sat-com-topology
     #   scikit-learn
     #   scipy
     #   timezonefinder
@@ -267,6 +269,7 @@ numpy==2.5.4 ; python_full_version >= '3.12'
     #   jplephem
     #   pyerfa
     #   pyorbital
+    #   sat-com-topology
     #   scikit-learn
     #   scipy
     #   timezonefinder
@@ -387,21 +390,24 @@ rpds-py==2026.9.1 ; python_full_version >= '3.11'
     # via
     #   jsonschema
     #   referencing
-sat-com-topology @ git+https://github.com/elbarbi/satComTopology.git@42f68a7226ca1b99e58e0752ff1ca553cf2cd10a
+sat-com-topology @ git+https://github.com/elbarbi/satComTopology.git@2aaef29b604a1cc1d0a373e21557d2807ec2234a
     # via sat-com-topology-tutorials
 scikit-learn==1.5.2
     # via sat-com-topology
 scipy==1.15.3 ; python_full_version < '3.11'
     # via
     #   pyorbital
+    #   sat-com-topology
     #   scikit-learn
 scipy==1.17.1 ; python_full_version == '3.11.*'
     # via
     #   pyorbital
+    #   sat-com-topology
     #   scikit-learn
 scipy==1.18.1 ; python_full_version >= '3.12'
     # via
     #   pyorbital
+    #   sat-com-topology
     #   scikit-learn
 send2trash==2.1.0
     # via jupyter-server

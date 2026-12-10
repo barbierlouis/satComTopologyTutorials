@@ -1,0 +1,53 @@
+% Example: the legend of the Cesium pages in a figure. Compile with pdflatex.
+\documentclass[11pt]{article}
+\usepackage[T1]{fontenc}
+\usepackage[margin=2cm]{geometry}
+\usepackage{tikz}
+\usepackage{graphicx}
+\usepackage{caption}
+\input{cesium_legend}
+
+\begin{document}
+
+\section*{Paper theme (\texttt{THEME = "paper"})}
+
+\begin{figure}[h]
+  \centering
+  \fbox{\parbox[c][4cm][c]{0.9\linewidth}{\centering Save PNG of the page here, e.g.\\
+    \texttt{\textbackslash includegraphics[width=\textbackslash linewidth]\{walker\_star\_seam.png\}}}}
+
+  \medskip
+  \cesiumlegend
+  \caption{The whole legend, under the screenshot.}
+\end{figure}
+
+\begin{figure}[h]
+  \centering
+  \fbox{\parbox[c][2cm][c]{0.9\linewidth}{\centering screenshot}}
+
+  \medskip
+  {\small
+  \clItem{\clAscending}{Ascending satellite}
+  \clItem{\clDescending}{Descending satellite}
+  \clItem{\clGroundStation}{Ground station}
+  \clItem{\clGroundLink}{Ground link}
+  \clItem{\clPathA}{Paris $\rightarrow$ New York}
+  \clItem{\clPathB}{Paris $\rightarrow$ Sydney}\unskip}
+  \caption{A legend with the elements of one figure, and two paths.}
+\end{figure}
+
+The symbols also work in the text or in a caption: across the seam, Madrid is connected to an
+ascending satellite \clAscending{} and Milan to a descending one \clDescending; the shortest path
+\clPathA{} then climbs to the pole.
+
+\section*{Screen theme (\texttt{THEME = "screen"})}
+\cesiumlegendscreen
+
+\begin{center}
+  \cesiumlegend
+
+  \medskip
+  {\small \clItem{\clPathA}{First path} \clItem{\clPathB}{Second path}\unskip}
+\end{center}
+
+\end{document}

@@ -5,6 +5,7 @@ Cesium HTML visualization for networkX graphs representing satellite and ground 
 import html
 import json
 import math
+import os
 import pathlib
 import re
 from typing import Any
@@ -17,6 +18,33 @@ from sat_com_adapter.cesium_renderer.models import (
     CesiumRendererShellProperty,
 )
 from sat_com_adapter.cesium_renderer.utils import color_to_rgba
+
+# The .env file of the tutorials, at the root of the repository (ignored by git).
+ENV_FILE = pathlib.Path(__file__).resolve().parents[2] / ".env"
+
+
+def cesium_token(name: str = "CESIUM_TOKEN", env_file: pathlib.Path = ENV_FILE) -> Optional[str]:
+    """
+    Your Cesium Ion token (https://ion.cesium.com/tokens), kept out of the notebooks.
+
+    Looks for `name` in the environment, then in `env_file` (the `.env` at the root of the
+    repository), as a `CESIUM_TOKEN=<your token>` line. Returns None when there is none: the
+    pages then use a free background imagery.
+    """
+    token = os.environ.get(name, "").strip()
+    if token:
+        return token
+    if not env_file.is_file():
+        return None
+    for line in env_file.read_text().splitlines():
+        line = line.strip()
+        if line.startswith("export "):
+            line = line[len("export "):].lstrip()
+        key, separator, value = line.partition("=")
+        if separator and key.strip() == name:
+            value = value.split(" #", 1)[0].strip().strip("'\"")
+            return value or None
+    return None
 
 
 def css_color(color: str) -> str:
@@ -32,11 +60,37 @@ def css_color(color: str) -> str:
     return f"#{int(red):02x}{int(green):02x}{int(blue):02x}"
 
 
-def default_cesium_property() -> CesiumProperty:
+THEMES = ("screen", "paper")
+
+
+def default_cesium_property(theme: str = "screen") -> CesiumProperty:
     """
     The style of the tutorials: ascending satellites in blue, descending ones in orange.
     Same configuration as satComTopology's `CesiumRenderer`: it can be given to both.
+
+    `theme="paper"`: for a printed document. Dark colors far apart in lightness, so that
+    they stay apart in black and white (navy ascending, orange descending, black ground
+    stations and links, gray ISLs), and bigger satellites.
     """
+    if theme == "paper":
+        return CesiumProperty(
+            cesium_renderer_shell_property=CesiumRendererShellProperty(
+                ascending_satellite_color="NAVY",
+                descending_satellite_color="DARKORANGE",
+                satellites_size=48000,
+                orbital_inter_satellite_link_color="DIMGRAY",
+                adjacent_inter_satellite_link_color="DARKGRAY",
+                inter_shell_satellite_link_color="DARKMAGENTA",
+                inter_satellite_link_width=1.5,
+                route_link_color="CRIMSON",
+            ),
+            cesium_renderer_ground_object_property=CesiumRendererGroundObjectProperty(
+                ground_object_color="BLACK",
+                ground_object_size=6000,
+                ground_object_link_color="BLACK",
+                ground_object_link_width=2,
+            ),
+        )
     return CesiumProperty(
         cesium_renderer_shell_property=CesiumRendererShellProperty(
             ascending_satellite_color="DODGERBLUE",
@@ -124,11 +178,38 @@ class CesiumGraphVisualizer:
         "GroundToGround": "ORANGE",
     }
     
+    # Free background imagery, no token needed. Cesium shows each credit at the bottom of the globe:
+    # keep it visible on screenshots, and cite it in a publication.
+    IMAGERY = {
+        # Satellite photos (Esri World Imagery): sharp down to street level.
+        "esri_world_imagery": {
+            "url": "https://services.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+            "maximum_level": 19,
+            "credit": "Esri, Maxar, Earthstar Geographics, and the GIS User Community",
+        },
+        # NASA Blue Marble with shaded relief and bathymetry (public domain): clean at globe scale.
+        "nasa_blue_marble": {
+            "url": "https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/BlueMarble_ShadedRelief_Bathymetry/default/"
+            "GoogleMapsCompatible_Level8/{z}/{y}/{x}.jpeg",
+            "maximum_level": 8,
+            "credit": "NASA Blue Marble, NASA EOSDIS GIBS",
+        },
+    }
+
+    # Cesium Ion imagery assets, by name (need a Cesium Ion token, and the asset in your Ion account).
+    ION_IMAGERY_ASSETS = {
+        # Natural Earth II at full resolution (the CesiumJS one is a 2048 x 1024 preview).
+        "natural_earth_ion": 3813,
+    }
+
     def __init__(
         self,
         graph: nx.Graph,
         title: str = "Network Graph Visualization",
         cesium_token: Optional[str] = None,
+        imagery: Optional[str | int] = None,
+        high_quality: bool = False,
+        theme: str = "screen",
     ):
         """
         Initialize the visualizer with a networkX graph.
@@ -136,39 +217,138 @@ class CesiumGraphVisualizer:
         Args:
             graph: A networkX graph with node attributes including 'position' (dict with 'latitude', 'longitude', 'altitude')
             title: Title for the HTML document
-            cesium_token: Cesium Ion token (https://ion.cesium.com/tokens). Without one, the
-                globe uses the offline Natural Earth imagery shipped with CesiumJS.
+            cesium_token: Cesium Ion token (https://ion.cesium.com/tokens): the globe then uses the Cesium Ion
+                imagery (Bing Maps aerial), with the layer picker.
+            imagery: background without a token: "natural_earth" (offline, shipped with CesiumJS, low
+                resolution), "esri_world_imagery" or "nasa_blue_marble" (online, see `IMAGERY`). Defaults to
+                the Cesium Ion imagery with a token, "natural_earth" without. With a token, also a Cesium Ion
+                imagery asset: its id (an int, e.g. 3813), or a name of `ION_IMAGERY_ASSETS` ("natural_earth_ion").
+            high_quality: for screenshots. Renders at the full pixel density of the screen, with anti-aliasing,
+                and loads sharper tiles. Every page has a "Save PNG" button, exporting the globe at twice the
+                resolution of the screen.
+            theme: "screen" (dark sky) or "paper", for a printed document: white background around the globe,
+                no sky, no lighting (no night side); the imagery is kept (use "natural_earth_ion" for the
+                full-resolution Natural Earth II). The animated page also draws shapes readable in black and white.
         """
+        if theme not in THEMES:
+            raise ValueError(f"Unknown theme {theme!r}: {', '.join(THEMES)}")
+        ion_asset_id = self.ION_IMAGERY_ASSETS.get(imagery, imagery) if not isinstance(imagery, bool) else None
+        if isinstance(ion_asset_id, int):
+            if not cesium_token:
+                raise ValueError(f"Imagery {imagery!r} is a Cesium Ion asset: it needs a cesium_token")
+        elif imagery is not None and imagery != "natural_earth" and imagery not in self.IMAGERY:
+            raise ValueError(
+                f"Unknown imagery {imagery!r}: natural_earth, {', '.join(self.IMAGERY)}, "
+                f"{', '.join(self.ION_IMAGERY_ASSETS)} or a Cesium Ion asset id"
+            )
         self.graph = graph
         self.title = title
         self.cesium_token = cesium_token
+        self.imagery = imagery
+        self.high_quality = high_quality
+        self.theme = theme
+
+    def _base_layer_js(self) -> str:
+        ion_asset_id = self.ION_IMAGERY_ASSETS.get(self.imagery, self.imagery)
+        if isinstance(ion_asset_id, int) and not isinstance(ion_asset_id, bool):
+            return f"Cesium.ImageryLayer.fromProviderAsync(Cesium.IonImageryProvider.fromAssetId({ion_asset_id}))"
+        if self.imagery in self.IMAGERY:
+            imagery = self.IMAGERY[self.imagery]
+            return f"""new Cesium.ImageryLayer(new Cesium.UrlTemplateImageryProvider({{
+                url: {json.dumps(imagery["url"])},
+                maximumLevel: {imagery["maximum_level"]},
+                credit: {json.dumps(imagery["credit"])}
+            }}))"""
+        return """Cesium.ImageryLayer.fromProviderAsync(
+                Cesium.TileMapServiceImageryProvider.fromUrl(
+                    Cesium.buildModuleUrl("Assets/Textures/NaturalEarthII")
+                )
+            )"""
+
+    def _quality_js(self) -> str:
+        """Screenshot quality settings."""
+        if not self.high_quality:
+            return ""
+        return """
+        // Screenshot quality: full pixel density, anti-aliasing, sharper tiles.
+        viewer.useBrowserRecommendedResolution = false;
+        viewer.scene.msaaSamples = 4;
+        viewer.scene.postProcessStages.fxaa.enabled = true;
+        viewer.scene.globe.maximumScreenSpaceError = 1;"""
+
+    def _theme_js(self) -> str:
+        """Paper theme: white background around the globe, no sky, sun, moon or atmosphere. The imagery is kept."""
+        if self.theme != "paper":
+            return ""
+        return """
+        // Paper theme: white background around the globe, no sky. The Earth keeps its imagery.
+        viewer.scene.backgroundColor = Cesium.Color.WHITE;
+        if (viewer.scene.skyBox) { viewer.scene.skyBox.show = false; }
+        if (viewer.scene.sun) { viewer.scene.sun.show = false; }
+        if (viewer.scene.moon) { viewer.scene.moon.show = false; }
+        if (viewer.scene.skyAtmosphere) { viewer.scene.skyAtmosphere.show = false; }
+        viewer.scene.fog.enabled = false;
+        viewer.scene.globe.showGroundAtmosphere = false;
+        viewer.scene.globe.enableLighting = false;
+        viewer.scene.globe.baseColor = Cesium.Color.WHITE;"""
+
+    def _screenshot_js(self) -> str:
+        """The "Save PNG" button."""
+        file_name = re.sub(r"[^A-Za-z0-9]+", "_", self.title).strip("_").lower() or "cesium"
+        return f"""
+
+        // "Save PNG": render the globe once at twice the resolution, and download it.
+        (function () {{
+            var button = document.createElement("button");
+            button.className = "cesium-button";
+            button.textContent = "Save PNG";
+            button.title = "Download the globe at twice the screen resolution";
+            button.style.cssText = "position:absolute;top:5px;left:5px;z-index:10;";
+            viewer.container.appendChild(button);
+            button.addEventListener("click", function () {{
+                var previousScale = viewer.resolutionScale;
+                viewer.resolutionScale = previousScale * 2;
+                var removeListener = viewer.scene.postRender.addEventListener(function () {{
+                    removeListener();
+                    var link = document.createElement("a");
+                    var time = Cesium.JulianDate.toIso8601(viewer.clock.currentTime, 0).replace(/[:]/g, "-");
+                    link.download = {json.dumps(file_name)} + "_" + time + ".png";
+                    link.href = viewer.scene.canvas.toDataURL("image/png");
+                    link.click();
+                    viewer.resolutionScale = previousScale;
+                }});
+                viewer.scene.requestRender();
+            }});
+        }})();"""
 
     def _viewer_js(self, animated: bool = False) -> str:
         """JavaScript creating the Cesium `viewer`, with or without the clock widgets."""
         widgets = "true" if animated else "false"
-        if self.cesium_token:
+        # Keep the drawing buffer, so the "Save PNG" button can read the canvas.
+        context = "contextOptions: { webgl: { preserveDrawingBuffer: true } },"
+        setup = self._quality_js() + self._theme_js() + self._screenshot_js()
+        if self.cesium_token and self.imagery is None:
             return f"""
         Cesium.Ion.defaultAccessToken = {json.dumps(self.cesium_token)};
         var viewer = new Cesium.Viewer('cesiumContainer', {{
             timeline: {widgets},
             animation: {widgets},
             navigationInstructionsInitiallyVisible: false,
-        }});"""
-        return f"""
-        // No Cesium Ion token: use the offline imagery shipped with CesiumJS.
+            {context}
+        }});{setup}"""
+        token = f"\n        Cesium.Ion.defaultAccessToken = {json.dumps(self.cesium_token)};" if self.cesium_token else ""
+        return f"""{token}
+        // Background imagery: {self.imagery or "natural_earth"}.
         var viewer = new Cesium.Viewer('cesiumContainer', {{
             timeline: {widgets},
             animation: {widgets},
             navigationInstructionsInitiallyVisible: false,
             baseLayerPicker: false,
             geocoder: false,
-            baseLayer: Cesium.ImageryLayer.fromProviderAsync(
-                Cesium.TileMapServiceImageryProvider.fromUrl(
-                    Cesium.buildModuleUrl("Assets/Textures/NaturalEarthII")
-                )
-            ),
-        }});"""
-    
+            {context}
+            baseLayer: {self._base_layer_js()},
+        }});{setup}"""
+
     def _get_node_color(self, node_data: Dict) -> str:
         """Get color for a node: its orbital phase for a satellite (NetworkX export), else its type."""
         orbital_phase = str(node_data.get("orbital_phase", "")).lower()
@@ -573,6 +753,12 @@ class AnimatedCesiumGraphVisualizer(CesiumGraphVisualizer):
       node `ground_domain` with `ground_object_domain_custom_properties`.
     Colors are Cesium names (`sat_com_adapter/CESIUM_COLOR.md`) or CSS hex colors.
 
+    `theme="paper"` (for a printed document): white background around the globe, imagery kept;
+    satellites drawn as ▲ while ascending and ▼ while descending, ground stations as ■,
+    so the phase does not rely on color; dashed ground links; the first highlighted path
+    outlined in black, the next ones dashed (also in the chart); black labels. Without a
+    `cesium_property`, the colors are `default_cesium_property("paper")`.
+
     `live_values`: `{label: [(time, text), ...]}`, values shown in the info panel,
     each one updated to its latest sample as the clock runs.
 
@@ -587,8 +773,18 @@ class AnimatedCesiumGraphVisualizer(CesiumGraphVisualizer):
 
     `trail_seconds`: length of the trail drawn behind each moving node. 0 draws none.
 
+    `panel`: where the info panel (legend, counters, live values, chart) goes.
+    - "overlay" (default): a compact, semi-transparent card floating over the top-left of the
+      globe, which keeps the whole window. Click its title bar to fold it, drag its bottom-right
+      corner to resize it (the chart follows).
+    - "bottom": the former layout, a strip under the globe (its title bar folds it too).
+    `panel_collapsed`: open the page with the panel folded.
+    The "Save PNG" button exports the globe only, without the panel, in both layouts.
+
     The page plays the simulation with Cesium's clock: use the timeline to scrub.
     """
+
+    PANELS = ("overlay", "bottom")
 
     # direction -> legend label, in legend order
     LINK_LABELS = {
@@ -614,8 +810,17 @@ class AnimatedCesiumGraphVisualizer(CesiumGraphVisualizer):
         highlighted_paths: Optional[Dict[str, dict]] = None,
         time_series: Optional[dict] = None,
         cesium_property: Optional[CesiumProperty] = None,
+        imagery: Optional[str | int] = None,
+        high_quality: bool = False,
+        theme: str = "screen",
+        panel: str = "overlay",
+        panel_collapsed: bool = False,
     ):
-        super().__init__(graph, title, cesium_token)
+        super().__init__(graph, title, cesium_token, imagery=imagery, high_quality=high_quality, theme=theme)
+        if panel not in self.PANELS:
+            raise ValueError(f"Unknown panel {panel!r}: {', '.join(self.PANELS)}")
+        self.panel = panel
+        self.panel_collapsed = panel_collapsed
         self.start_time = start_time
         self.end_time = end_time
         self.trail_seconds = trail_seconds
@@ -623,7 +828,7 @@ class AnimatedCesiumGraphVisualizer(CesiumGraphVisualizer):
         self.live_values = live_values or {}
         self.highlighted_paths = highlighted_paths or {}
         self.time_series = time_series
-        self.cesium_property = cesium_property or default_cesium_property()
+        self.cesium_property = cesium_property or default_cesium_property(theme)
 
         # Same lookups as satComTopology's CesiumFormat.
         self.shells_custom_properties = {
@@ -742,6 +947,7 @@ class AnimatedCesiumGraphVisualizer(CesiumGraphVisualizer):
                     "ascending": style["ascending"],
                     "descending": style["descending"],
                     "size": style["size"],
+                    "kind": style["kind"],
                     "phases": [[0, True]] if static or style["kind"] == "ground" else self._phase_changes(positions),
                     "static": static,
                     "description": HtmlFormatter(self._static_attributes(data)).format(),
@@ -774,11 +980,21 @@ class AnimatedCesiumGraphVisualizer(CesiumGraphVisualizer):
         return edges
 
     PATH_WIDTHS = [12, 7, 4]
+    PAPER_PATH_WIDTHS = [8, 5, 3]
+    # Dash pattern of the second, third... series of the chart in the paper theme.
+    PAPER_DASH = "7 5"
 
     @staticmethod
     def _hop_key(a, b) -> tuple:
         a, b = str(a), str(b)
         return (a, b) if a <= b else (b, a)
+
+    def _path_widths(self) -> list:
+        return self.PAPER_PATH_WIDTHS if self.theme == "paper" else self.PATH_WIDTHS
+
+    def _dashed(self, index: int) -> bool:
+        """Paper theme: every highlighted path and chart series after the first one is dashed."""
+        return self.theme == "paper" and index > 0
 
     def _route_color(self, route: dict) -> str:
         return css_color(route.get("color") or self.cesium_property.cesium_renderer_shell_property.route_link_color)
@@ -804,7 +1020,7 @@ class AnimatedCesiumGraphVisualizer(CesiumGraphVisualizer):
                 {
                     "label": label,
                     "color": self._route_color(route),
-                    "width": self.PATH_WIDTHS[min(index, len(self.PATH_WIDTHS) - 1)],
+                    "width": self._path_widths()[min(index, len(self._path_widths()) - 1)],
                     "hops": [{"a": a, "b": b, "intervals": intervals} for (a, b), intervals in hops.items()],
                 }
             )
@@ -826,12 +1042,13 @@ class AnimatedCesiumGraphVisualizer(CesiumGraphVisualizer):
                 {
                     "label": label,
                     "color": css_color(series["color"]),
+                    "dash": self.PAPER_DASH if self._dashed(index) else "",
                     "points": [
                         [self._seconds(moment), clean(value)]
                         for moment, value in sorted(series["samples"], key=lambda sample: sample[0])
                     ],
                 }
-                for label, series in self.time_series["series"].items()
+                for index, (label, series) in enumerate(self.time_series["series"].items())
             ],
         }
 
@@ -851,6 +1068,25 @@ class AnimatedCesiumGraphVisualizer(CesiumGraphVisualizer):
         def item(swatch, label):
             return f'<div class="legend-item">{swatch}<span>{html.escape(label)}</span></div>'
 
+        paper = self.theme == "paper"
+
+        def shape(kind, color, size):
+            """Paper theme: the shape drawn on the globe (▲ ascending, ▼ descending, ■ ground)."""
+            points = {"up": "8,1.5 14.5,14.5 1.5,14.5", "down": "1.5,1.5 14.5,1.5 8,14.5"}
+            body = (
+                f'<polygon points="{points[kind]}"' if kind in points else '<rect x="2" y="2" width="12" height="12"'
+            )
+            return (
+                f'<svg width="{size}" height="{size}" viewBox="0 0 16 16" aria-hidden="true">'
+                f'{body} fill="{color}" stroke="#000" stroke-width="1.5"/></svg>'
+            )
+
+        def line(color, width, dashed):
+            height = max(2, min(6, width + 1))
+            if dashed:
+                return f'<div class="legend-line" style="background: none; height: 0; border-top: {height}px dashed {color};"></div>'
+            return f'<div class="legend-line" style="background-color: {color}; height: {height}px;"></div>'
+
         # Nodes: one entry per style, listing the shells (or ground groups) that share it.
         node_styles = {}
         for _, data in self.graph.nodes(data=True):
@@ -865,11 +1101,11 @@ class AnimatedCesiumGraphVisualizer(CesiumGraphVisualizer):
             kind, ascending, descending, size = key
             size = max(8, min(18, size + 4))
             if kind == "ground":
-                items.append(item(dot(ascending, size), ", ".join(groups)))
+                items.append(item(shape("square", ascending, size) if paper else dot(ascending, size), ", ".join(groups)))
                 continue
             prefix = f"{', '.join(groups)} " if len(satellite_styles) > 1 else ""
-            items.append(item(dot(ascending, size), f"{prefix}ascending"))
-            items.append(item(dot(descending, size), f"{prefix}descending"))
+            items.append(item(shape("up", ascending, size) if paper else dot(ascending, size), f"{prefix}ascending"))
+            items.append(item(shape("down", descending, size) if paper else dot(descending, size), f"{prefix}descending"))
 
         link_styles = []
         for u, v, data in self.graph.edges(data=True):
@@ -880,16 +1116,18 @@ class AnimatedCesiumGraphVisualizer(CesiumGraphVisualizer):
         order = list(self.LINK_LABELS)
         link_styles.sort(key=lambda style: order.index(style[0]) if style[0] in order else len(order))
         items += [
-            item(
-                f'<div class="legend-line" style="background-color: {color}; height: {max(2, min(6, width + 1))}px;"></div>',
-                self.LINK_LABELS.get(direction, direction),
-            )
+            item(line(color, width, paper and direction == "ground"), self.LINK_LABELS.get(direction, direction))
             for direction, color, width in link_styles
         ]
-        items += [
-            item(f'<div class="legend-path" style="background-color: {self._route_color(route)};"></div>', label)
-            for label, route in self.highlighted_paths.items()
-        ]
+        for index, (label, route) in enumerate(self.highlighted_paths.items()):
+            color = self._route_color(route)
+            if self._dashed(index):
+                swatch = f'<div class="legend-path" style="background: none; height: 0; border-top: 6px dashed {color}; box-shadow: none;"></div>'
+            elif paper:
+                swatch = f'<div class="legend-path" style="background-color: {color}; box-shadow: 0 0 0 1.5px #000;"></div>'
+            else:
+                swatch = f'<div class="legend-path" style="background-color: {color};"></div>'
+            items.append(item(swatch, label))
         return "\n".join(items)
 
     def generate_html(self, output_path: Optional[str] = None) -> Optional[str]:
@@ -905,9 +1143,15 @@ class AnimatedCesiumGraphVisualizer(CesiumGraphVisualizer):
                 "live": [self._text_samples(self.live_values[label]) for label in live_labels],
                 "routes": self._routes_payload(),
                 "chart": self._chart_payload(),
+                "theme": self.theme,
+                "panel": self.panel,
             }
         ).replace("</", "<\\/")
         panel_height = 320 if (self.time_series or self.highlighted_paths) else 210
+        overlay = self.panel == "overlay"
+        panel_classes = " ".join([self.panel] + (["collapsed"] if self.panel_collapsed else []))
+        # Overlay: the globe takes the whole window, the panel floats over it.
+        globe_height = "100%" if overlay else f"calc(100% - {panel_height}px)"
         chart_html = '<div class="panel-chart" id="chart"></div>' if self.time_series else ""
 
         counters = "".join(
@@ -930,10 +1174,39 @@ class AnimatedCesiumGraphVisualizer(CesiumGraphVisualizer):
     <link href="https://cdn.jsdelivr.net/npm/cesium@1.110.0/Build/Cesium/Widgets/widgets.css" rel="stylesheet">
     <style>
         * {{ margin: 0; padding: 0; box-sizing: border-box; }}
-        html, body {{ width: 100%; height: 100%; font-family: Arial, sans-serif; background: #111; }}
-        #cesiumContainer {{ width: 100%; height: calc(100% - {panel_height}px); position: relative; overflow: hidden; }}
-        #info-panel {{ width: 100%; height: {panel_height}px; background-color: #f0f0f0; border-top: 2px solid #333;
-                       overflow-y: auto; padding: 10px 20px; }}
+        html, body {{ width: 100%; height: 100%; font-family: Arial, sans-serif; background: {"#ffffff" if self.theme == "paper" else "#111"}; }}
+        #cesiumContainer {{ width: 100%; height: {globe_height}; position: relative; overflow: hidden; }}
+        body.panel-folded #cesiumContainer {{ height: calc(100% - 34px); }}
+        #info-panel {{ background-color: #f0f0f0; color: #222; }}
+        #info-panel.bottom {{ width: 100%; height: {panel_height}px; border-top: 2px solid #333; overflow-y: auto;
+                              padding: 6px 20px 10px; }}
+        #info-panel.bottom.collapsed {{ height: 34px; overflow: hidden; }}
+        /* Overlay: compact card over the top-left of the globe, below the Save PNG button and above the
+           clock widget. Resizable from its bottom-right corner. */
+        #info-panel.overlay {{ position: absolute; top: 38px; left: 6px; z-index: 20; width: 500px;
+                               max-width: calc(100% - 12px); max-height: calc(100% - 170px); min-width: 220px;
+                               overflow: auto; resize: both; padding: 4px 10px 8px; border-radius: 6px;
+                               background-color: rgba(240, 240, 240, 0.9); box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35); }}
+        #info-panel.overlay.collapsed {{ width: auto !important; height: auto !important; min-width: 0; resize: none;
+                                         padding-bottom: 4px; }}
+        #info-panel.collapsed .panel-body {{ display: none; }}
+        .panel-header {{ display: flex; align-items: center; gap: 6px; cursor: pointer; user-select: none;
+                         padding: 2px 0 4px; }}
+        .panel-header h3 {{ font-size: 15px; margin: 0; }}
+        .panel-toggle {{ font-size: 11px; color: #555; width: 12px; display: inline-block; transition: transform 0.15s; }}
+        #info-panel.collapsed .panel-toggle {{ transform: rotate(-90deg); }}
+        .panel-hint {{ font-size: 11px; color: #777; margin-left: auto; white-space: nowrap; }}
+        #info-panel.overlay h3 {{ font-size: 13px; }}
+        #info-panel.overlay .panel-grid {{ flex-direction: column; gap: 6px; flex-wrap: nowrap; }}
+        #info-panel.overlay .panel-info, #info-panel.overlay .panel-chart {{ flex: none; width: 100%; }}
+        #info-panel.overlay .panel-chart {{ padding: 4px 6px; }}
+        #info-panel.overlay .color-legend {{ gap: 4px 12px; font-size: 11px; margin: 2px 0 6px; }}
+        #info-panel.overlay .info-row {{ gap: 4px; margin-bottom: 4px; }}
+        #info-panel.overlay .info-item {{ min-width: 0; padding: 2px 6px; }}
+        #info-panel.overlay .info-label {{ font-size: 10px; }}
+        #info-panel.overlay .info-value {{ font-size: 12px; margin-top: 0; }}
+        #info-panel.overlay .chart-title {{ font-size: 12px; }}
+        #info-panel.overlay .chart-legend {{ font-size: 11px; gap: 10px; }}
         .panel-grid {{ display: flex; gap: 16px; flex-wrap: wrap; align-items: flex-start; }}
         .panel-info {{ flex: 1 1 520px; min-width: 0; }}
         .panel-chart {{ flex: 1 1 460px; min-width: 0; position: relative; background: #fcfcfb; border-radius: 5px;
@@ -960,10 +1233,14 @@ class AnimatedCesiumGraphVisualizer(CesiumGraphVisualizer):
         .legend-line {{ width: 22px; height: 4px; border-radius: 2px; }}
     </style>
 </head>
-<body>
+<body class="{"panel-folded" if self.panel_collapsed and not overlay else ""}">
     <div id="cesiumContainer"></div>
-    <div id="info-panel">
-        <h3>{html.escape(self.title)}</h3>
+    <div id="info-panel" class="{panel_classes}">
+        <div class="panel-header" id="panel-header" title="Click to show / hide the panel">
+            <span class="panel-toggle">&#9660;</span><h3>{html.escape(self.title)}</h3>
+            <span class="panel-hint">{"click to show / hide &middot; drag the corner to resize" if overlay else "click to show / hide"}</span>
+        </div>
+        <div class="panel-body">
         <div class="panel-grid">
             <div class="panel-info">
                 <div class="color-legend">{self._legend_html()}</div>
@@ -974,6 +1251,7 @@ class AnimatedCesiumGraphVisualizer(CesiumGraphVisualizer):
                 </div>
             </div>
             {chart_html}
+        </div>
         </div>
     </div>
 
@@ -1005,6 +1283,34 @@ class AnimatedCesiumGraphVisualizer(CesiumGraphVisualizer):
         viewer.timeline.zoomTo(start, stop);
         viewer.camera.setView({{ destination: Cesium.Cartesian3.fromDegrees(0, 30, 30000000) }});
 
+        // Paper theme: shapes readable in black and white (▲ ascending, ▼ descending, ■ ground station).
+        var paper = data.theme === "paper";
+        var shapeCache = {{}};
+        function shapeImage(shape, color, size) {{
+            var key = shape + color + size;
+            if (shapeCache[key]) {{ return shapeCache[key]; }}
+            var scale = 3, side = Math.max(6, Math.round(size)) * scale, margin = 1.5 * scale;
+            var canvas = document.createElement("canvas");
+            canvas.width = canvas.height = side;
+            var context = canvas.getContext("2d");
+            context.beginPath();
+            if (shape === "up") {{
+                context.moveTo(side / 2, margin); context.lineTo(side - margin, side - margin); context.lineTo(margin, side - margin);
+            }} else if (shape === "down") {{
+                context.moveTo(margin, margin); context.lineTo(side - margin, margin); context.lineTo(side / 2, side - margin);
+            }} else {{
+                context.rect(margin, margin, side - 2 * margin, side - 2 * margin);
+            }}
+            context.closePath();
+            context.fillStyle = color;
+            context.fill();
+            context.lineWidth = 1.2 * scale;
+            context.strokeStyle = "#000000";
+            context.stroke();
+            shapeCache[key] = canvas.toDataURL("image/png");
+            return shapeCache[key];
+        }}
+
         // Nodes: one sampled position per recorded tick, interpolated in between.
         var positions = {{}};
         data.nodes.forEach(function (node) {{
@@ -1027,20 +1333,34 @@ class AnimatedCesiumGraphVisualizer(CesiumGraphVisualizer):
                 }}
             }}
             positions[node.id] = position;
-            // Ascending / descending color: one interval per orbital phase.
-            function phaseColor(alpha) {{
+            // One value per orbital phase interval: ascending, then descending...
+            function phaseProperty(valueOf) {{
                 var property = new Cesium.TimeIntervalCollectionProperty();
                 node.phases.forEach(function (phase, index) {{
                     var next = index + 1 < node.phases.length ? node.phases[index + 1][0] : data.stop;
                     property.intervals.addInterval(new Cesium.TimeInterval({{
                         start: at(index === 0 ? 0 : phase[0]), stop: at(Math.max(next, phase[0])),
                         isStopIncluded: index + 1 === node.phases.length,
-                        data: Cesium.Color.fromCssColorString(phase[1] ? node.ascending : node.descending).withAlpha(alpha)
+                        data: valueOf(phase[1])
                     }}));
                 }});
                 return property;
             }}
+            function phaseColor(alpha) {{
+                return phaseProperty(function (ascending) {{
+                    return Cesium.Color.fromCssColorString(ascending ? node.ascending : node.descending).withAlpha(alpha);
+                }});
+            }}
             var color = phaseColor(1.0);
+            var ground = node.static || node.kind === "ground";
+            var shapeSize = Math.round(node.size * (ground ? 1.0 : 1.3));
+            var billboard = !paper ? undefined : {{
+                image: ground ? shapeImage("square", node.ascending, shapeSize) : phaseProperty(function (ascending) {{
+                    return shapeImage(ascending ? "up" : "down", ascending ? node.ascending : node.descending, shapeSize);
+                }}),
+                width: shapeSize, height: shapeSize,
+                verticalOrigin: Cesium.VerticalOrigin.CENTER, horizontalOrigin: Cesium.HorizontalOrigin.CENTER
+            }};
             var labelText = node.labels.length === 0 ? node.name : new Cesium.CallbackProperty(function (time) {{
                 return latest(node.labels, secondsAt(time), node.name);
             }}, false);
@@ -1049,17 +1369,21 @@ class AnimatedCesiumGraphVisualizer(CesiumGraphVisualizer):
                 name: node.group + ": " + node.name,
                 description: node.description,
                 position: position,
-                point: {{
+                point: paper ? undefined : {{
                     pixelSize: node.size, color: color,
                     outlineColor: node.static ? Cesium.Color.WHITE : Cesium.Color.BLACK, outlineWidth: node.static ? 2 : 1
                 }},
+                billboard: billboard,
                 path: node.static || !data.trail ? undefined
                     : {{ leadTime: 0, trailTime: data.trail, width: 1, material: new Cesium.ColorMaterialProperty(phaseColor(0.35)) }},
                 label: {{
-                    text: labelText, font: node.labels.length || node.static ? "bold 12px sans-serif" : "11px sans-serif",
-                    fillColor: Cesium.Color.WHITE, outlineColor: Cesium.Color.BLACK, outlineWidth: 2,
+                    text: labelText,
+                    font: node.labels.length || node.static ? (paper ? "bold 14px sans-serif" : "bold 12px sans-serif")
+                        : (paper ? "12px sans-serif" : "11px sans-serif"),
+                    fillColor: paper ? Cesium.Color.BLACK : Cesium.Color.WHITE,
+                    outlineColor: paper ? Cesium.Color.WHITE : Cesium.Color.BLACK, outlineWidth: paper ? 3 : 2,
                     style: Cesium.LabelStyle.FILL_AND_OUTLINE, showBackground: node.labels.length > 0,
-                    backgroundColor: new Cesium.Color(0.1, 0.1, 0.1, 0.6),
+                    backgroundColor: paper ? new Cesium.Color(1, 1, 1, 0.85) : new Cesium.Color(0.1, 0.1, 0.1, 0.6),
                     pixelOffset: new Cesium.Cartesian2(node.offset[0], node.offset[1]),
                     distanceDisplayCondition: node.labels.length || node.static ? undefined
                         : new Cesium.DistanceDisplayCondition(0, 12000000)
@@ -1069,6 +1393,13 @@ class AnimatedCesiumGraphVisualizer(CesiumGraphVisualizer):
 
         // Links: shown only while they exist, their ends follow both nodes.
         var highlightedDirections = {{ inter_shell: true, ground: true }};
+        function edgeMaterial(edge, highlighted) {{
+            var alpha = paper ? (data.routes.length ? 0.5 : 0.9) : (highlighted ? 1.0 : 0.6) * (data.routes.length ? 0.45 : 1.0);
+            var color = Cesium.Color.fromCssColorString(edge.color).withAlpha(alpha);
+            // Paper theme: dashed ground links, told apart from the ISLs without color.
+            return paper && edge.direction === "ground"
+                ? new Cesium.PolylineDashMaterialProperty({{ color: color, dashLength: 12 }}) : color;
+        }}
         data.edges.forEach(function (edge, index) {{
             if (!positions[edge.a] || !positions[edge.b]) {{ return; }}
             var availability = new Cesium.TimeIntervalCollection(edge.intervals.map(function (interval) {{
@@ -1084,9 +1415,7 @@ class AnimatedCesiumGraphVisualizer(CesiumGraphVisualizer):
                     positions: new Cesium.PositionPropertyArray([positions[edge.a], positions[edge.b]]),
                     width: edge.width,
                     arcType: Cesium.ArcType.NONE,
-                    material: Cesium.Color.fromCssColorString(edge.color).withAlpha(
-                        (highlighted ? 1.0 : 0.6) * (data.routes.length ? 0.45 : 1.0)
-                    )
+                    material: edgeMaterial(edge, highlighted)
                 }}
             }});
         }});
@@ -1106,7 +1435,11 @@ class AnimatedCesiumGraphVisualizer(CesiumGraphVisualizer):
                         positions: new Cesium.PositionPropertyArray([positions[hop.a], positions[hop.b]]),
                         width: route.width,
                         arcType: Cesium.ArcType.NONE,
-                        material: new Cesium.PolylineGlowMaterialProperty({{ glowPower: 0.25, color: color.withAlpha(0.95) }})
+                        material: !paper
+                            ? new Cesium.PolylineGlowMaterialProperty({{ glowPower: 0.25, color: color.withAlpha(0.95) }})
+                            : routeIndex === 0
+                                ? new Cesium.PolylineOutlineMaterialProperty({{ color: color, outlineColor: Cesium.Color.BLACK, outlineWidth: 1.5 }})
+                                : new Cesium.PolylineDashMaterialProperty({{ color: color, dashLength: 18 }})
                     }}
                 }});
             }});
@@ -1118,7 +1451,10 @@ class AnimatedCesiumGraphVisualizer(CesiumGraphVisualizer):
             var container = document.getElementById("chart");
             var svgNS = "http://www.w3.org/2000/svg";
             var ink = {{ primary: "#0b0b0b", secondary: "#52514e", grid: "#e6e5e1", surface: "#fcfcfb" }};
-            var height = 200, margin = {{ left: 44, right: 124, top: 10, bottom: 22 }};
+            function swatchStyle(series) {{
+                return series.dash ? "background:none;height:0;border-top:3px dashed " + series.color : "background:" + series.color;
+            }}
+            var height = data.panel === "overlay" ? 150 : 200, margin = {{ left: 44, right: 124, top: 10, bottom: 22 }};
             var tooltip = document.createElement("div");
             tooltip.className = "chart-tooltip";
             var state = {{}};
@@ -1152,13 +1488,13 @@ class AnimatedCesiumGraphVisualizer(CesiumGraphVisualizer):
                 legend.className = "chart-legend";
                 data.chart.series.forEach(function (series) {{
                     var item = document.createElement("div");
-                    item.innerHTML = '<span class="swatch" style="background:' + series.color + '"></span>';
+                    item.innerHTML = '<span class="swatch" style="' + swatchStyle(series) + '"></span>';
                     item.appendChild(document.createTextNode(series.label));
                     legend.appendChild(item);
                 }});
                 container.appendChild(legend);
 
-                var width = Math.max(320, container.clientWidth - 20);
+                var width = Math.max(240, container.clientWidth - 20);
                 var innerWidth = width - margin.left - margin.right;
                 var innerHeight = height - margin.top - margin.bottom;
                 var maximum = 0;
@@ -1194,6 +1530,7 @@ class AnimatedCesiumGraphVisualizer(CesiumGraphVisualizer):
                         last = point;
                     }});
                     element("path", {{ d: path, fill: "none", stroke: series.color, "stroke-width": 2,
+                        "stroke-dasharray": series.dash || "none",
                         "stroke-linejoin": "round", "stroke-linecap": "round" }}, svg);
                     if (last) {{ ends.push({{ series: series, point: last }}); }}
                 }});
@@ -1233,7 +1570,7 @@ class AnimatedCesiumGraphVisualizer(CesiumGraphVisualizer):
                     var rows = data.chart.series.map(function (series) {{
                         var value = valueAt(series.points, seconds);
                         return '<div class="row"><span class="swatch" style="display:inline-block;width:10px;height:3px;'
-                            + 'border-radius:2px;background:' + series.color + '"></span><span>' + series.label
+                            + 'border-radius:2px;' + swatchStyle(series) + '"></span><span>' + series.label
                             + '</span><b>' + (value === null ? "no path" : value.toFixed(2) + " " + data.chart.unit)
                             + '</b></div>';
                     }});
@@ -1272,8 +1609,16 @@ class AnimatedCesiumGraphVisualizer(CesiumGraphVisualizer):
                 }});
             }}
 
-            window.addEventListener("resize", draw);
-            return {{ draw: draw, update: update }};
+            // Redraw when the chart changes width: window resized, panel resized or unfolded.
+            var drawnWidth = null;
+            var redraw = function () {{
+                if (!container.clientWidth || container.clientWidth === drawnWidth) {{ return; }}
+                drawnWidth = container.clientWidth;
+                draw();
+            }};
+            if (window.ResizeObserver) {{ new ResizeObserver(redraw).observe(container); }}
+            window.addEventListener("resize", redraw);
+            return {{ draw: redraw, update: update }};
         }})();
 
         // Live panel: link counters and live values at the current time.
@@ -1300,6 +1645,14 @@ class AnimatedCesiumGraphVisualizer(CesiumGraphVisualizer):
             }});
         }});
         if (chart) {{ chart.draw(); }}
+
+        // Fold / unfold the info panel from its title bar.
+        document.getElementById("panel-header").addEventListener("click", function () {{
+            var panel = document.getElementById("info-panel");
+            var folded = panel.classList.toggle("collapsed");
+            if (data.panel === "bottom") {{ document.body.classList.toggle("panel-folded", folded); }}
+            if (!folded && chart) {{ chart.draw(); }}
+        }});
     </script>
 </body>
 </html>

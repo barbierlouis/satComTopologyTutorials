@@ -1,0 +1,83 @@
+#!/usr/bin/env python3
+"""
+Pre-commit hook: refuse a commit that contains a token (e.g. a Cesium Ion token).
+
+It reads the staged version of every added or modified file (what will really be
+committed), notebooks included, outputs too. It looks for:
+- a JSON Web Token (Cesium Ion tokens are JWTs: three base64url parts, starting with "eyJ")
+- a token variable set to a real-looking string: CESIUM_TOKEN = "...", cesium_token="...",
+  Cesium.Ion.defaultAccessToken = "...", or any *_TOKEN / *_API_KEY / *_SECRET assignment.
+  None, empty strings and placeholders like "<YOUR_CESIUM_TOKEN>" are allowed.
+
+Enable it once per clone:   git config core.hooksPath .githooks
+Bypass it (you are sure):   git commit --no-verify
+"""
+
+import re
+import subprocess
+import sys
+
+JWT = re.compile(r"eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}")
+# NAME = "value" / NAME: "value" / name="value", quotes possibly escaped (inside a notebook JSON).
+ASSIGNMENT = re.compile(
+    r"(?i)\b([A-Za-z_.]*(?:token|api_?key|secret|accesstoken))\b\s*[=:]\s*\\?[\"']([^\"'\\\s]{16,})\\?[\"']"
+)
+PLACEHOLDER = re.compile(r"^<.*>$|^your|^x{8,}$|^\.{3,}$", re.IGNORECASE)
+
+
+def staged_files() -> list[str]:
+    output = subprocess.run(
+        ["git", "diff", "--cached", "--name-only", "--diff-filter=ACMR", "-z"],
+        check=True, capture_output=True,
+    ).stdout
+    return [name for name in output.decode().split("\0") if name]
+
+
+def staged_content(path: str) -> str | None:
+    content = subprocess.run(["git", "show", f":{path}"], check=True, capture_output=True).stdout
+    if b"\0" in content[:8000]:
+        return None  # binary file
+    return content.decode("utf-8", errors="replace")
+
+
+def mask(secret: str) -> str:
+    return secret[:6] + "…" + secret[-4:] if len(secret) > 12 else "…"
+
+
+def findings(path: str, text: str):
+    for number, line in enumerate(text.splitlines(), start=1):
+        for match in JWT.finditer(line):
+            yield path, number, "JSON Web Token (Cesium Ion token?)", mask(match.group(0))
+        for match in ASSIGNMENT.finditer(line):
+            name, value = match.group(1), match.group(2)
+            if PLACEHOLDER.search(value) or JWT.search(value):
+                continue  # placeholder, or already reported as a JWT
+            if not (re.search(r"[0-9]", value) and re.search(r"[A-Za-z]", value)):
+                continue  # a word like "natural_earth_ion", not a token
+            yield path, number, f"value assigned to {name}", mask(value)
+
+
+def main() -> int:
+    problems = []
+    for path in staged_files():
+        if path == ".githooks/pre-commit":
+            continue
+        text = staged_content(path)
+        if text is not None:
+            problems.extend(findings(path, text))
+    if not problems:
+        return 0
+
+    print("pre-commit: possible token(s) in the staged files, commit refused:\n", file=sys.stderr)
+    for path, number, kind, masked in problems:
+        print(f"  {path}:{number}: {kind} ({masked})", file=sys.stderr)
+    print(
+        "\nRemove the token (e.g. CESIUM_TOKEN = None), clear the notebook outputs if it is in one,"
+        "\nthen `git add` the file again. If this is a false positive: git commit --no-verify",
+        file=sys.stderr,
+    )
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

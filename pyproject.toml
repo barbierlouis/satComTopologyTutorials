@@ -6,7 +6,7 @@ readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.10"
 dependencies = [
-    "sat-com-topology>=5.0.4",
+    "sat-com-topology>=5.0.5",
     "networkx>=3.2.1",
     "igraph>=0.11",
     "geopy>=2.4.1",
